@@ -1,16 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-
-type Seat = "A" | "B";
-type GameState = {
-  turn: Seat;
-  pieces: Record<number, Seat | null>;
-  status: "playing" | "finished";
-  winner: Seat | null;
-  version: number;
-  lastMove: any;
-};
+import BottomBar, { type GameState } from "@/app/components/BottomBar";
+import TopOverlay from "@/app/components/TopOverlay";
 
 type BoardNode = { id: number; q: number; r: number; x: number; y: number };
 type BoardData = {
@@ -25,6 +17,13 @@ type BoardData = {
 };
 
 const API = "http://localhost:8000";
+
+// Rotate so the current player's home points DOWN.
+// If it’s not pointing down on A’s turn, tweak this by ±30° steps.
+const BASE_ANGLE_A_POINTS_DOWN = 90;
+
+// UI layout
+const BOTTOM_BAR_H = 84; // px; used to keep board from being hidden behind the bar
 
 export default function Home() {
   const [board, setBoard] = useState<BoardData | null>(null);
@@ -64,13 +63,17 @@ export default function Home() {
 
     const res = await fetch(`${API}/game/${gameId}/jump_landings/${fromId}`);
     const data = await res.json();
-    const landings: number[] = Array.isArray(data.jumpLandings) ? data.jumpLandings : [];
+    const landings: number[] = Array.isArray(data.jumpLandings)
+      ? data.jumpLandings
+      : [];
     jumpCacheRef.current.set(cacheKey, landings);
     return landings;
   };
 
   const newGame = async () => {
-    const g = await fetch(`${API}/game/new`, { method: "POST" }).then((r) => r.json());
+    const g = await fetch(`${API}/game/new`, { method: "POST" }).then((r) =>
+      r.json(),
+    );
     setGameId(g.gameId);
     setState(g.state);
     jumpCacheRef.current.clear();
@@ -115,7 +118,9 @@ export default function Home() {
       const b = await fetch(`${API}/board`).then((r) => r.json());
       setBoard(b);
 
-      const g = await fetch(`${API}/game/new`, { method: "POST" }).then((r) => r.json());
+      const g = await fetch(`${API}/game/new`, { method: "POST" }).then((r) =>
+        r.json(),
+      );
       setGameId(g.gameId);
       setState(g.state);
       jumpCacheRef.current.clear();
@@ -148,7 +153,9 @@ export default function Home() {
       }
 
       if (selected !== null) {
-        const steps = (board.neighbors[selected] || []).filter((nb) => state.pieces[nb] === null);
+        const steps = (board.neighbors[selected] || []).filter(
+          (nb) => state.pieces[nb] === null,
+        );
         const jumps = await fetchJumpLandings(selected, state.version);
 
         if (!cancelled) {
@@ -179,8 +186,15 @@ export default function Home() {
   const onClickNode = (nodeId: number) => {
     if (!state || state.status !== "playing") return;
 
-    if (moveKind === "step") return;
+    // Reset any unconfirmed move by clicking the start position.
+    if (moveStart !== null && path.length > 0 && nodeId === moveStart) {
+      setPath([]);
+      setMoveKind(null);
+      setSelected(moveStart);
+      return;
+    }
 
+    // If chaining jumps, only accept highlighted jump landings.
     if (moveStart !== null && path.length > 0 && moveKind === "jump") {
       if (highlighted.has(nodeId)) setPath((p) => [...p, nodeId]);
       return;
@@ -188,6 +202,7 @@ export default function Home() {
 
     const occ = state.pieces[nodeId];
 
+    // Selecting a piece that belongs to current turn
     if (occ === state.turn) {
       setSelected(nodeId);
       setMoveStart(nodeId);
@@ -196,6 +211,7 @@ export default function Home() {
       return;
     }
 
+    // Picking a destination (step or first jump)
     if (selected !== null && highlighted.has(nodeId)) {
       if (legalSteps.includes(nodeId)) {
         setMoveKind("step");
@@ -210,103 +226,139 @@ export default function Home() {
     }
   };
 
-  if (!board || !state) return <div className="p-6">Loading…</div>;
+  if (!board || !state) return <div className="min-h-screen p-6">Loading…</div>;
 
   const vb = board.viewBox;
 
+  // ✅ Correct rotation center (must include minX/minY)
+  const cx = vb.minX + vb.width / 2;
+  const cy = vb.minY + vb.height / 2;
+
+  // ✅ Pad viewBox so rotation never clips at top/bottom
+  const PAD = 60; // try 40–100 if needed
+  const paddedViewBox = `${vb.minX - PAD} ${vb.minY - PAD} ${
+    vb.width + PAD * 2
+  } ${vb.height + PAD * 2}`;
+
+  const turnAngle =
+    state.turn === "A"
+      ? BASE_ANGLE_A_POINTS_DOWN
+      : BASE_ANGLE_A_POINTS_DOWN + 180;
+
+  // ✅ Color helpers (ensures polyline matches the MOVING piece, not just state.turn)
+  const seatColor = (seat: "A" | "B") => (seat === "A" ? "#a855f7" : "#22c55e");
+
+  const movingSeat =
+    moveStart !== null ? (state.pieces[moveStart] as "A" | "B" | null) : null;
+
+  // Fallback to state.turn if movingSeat is null for any reason
+  const activeSeat = movingSeat ?? state.turn;
+  const activeColor = seatColor(activeSeat);
+
   return (
-    <div className="min-h-screen p-6 flex flex-col items-center gap-4 bg-gray-50">
-      <div className="w-full max-w-5xl flex items-center justify-between">
-        <div className="text-lg font-semibold">
-          Turn: <span className="font-mono">{state.turn}</span>
-          {state.status === "finished" && (
-            <span className="ml-3 rounded-full px-3 py-1 text-sm bg-green-100 text-green-800">
-              Winner: {state.winner}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <button onClick={newGame} className="px-4 py-2 rounded-xl border bg-white">
-            New Game
-          </button>
-          <div className="text-xs text-gray-600 font-mono">v{state.version}</div>
-        </div>
-      </div>
+    <div className="relative min-h-screen w-full bg-linear-to-br from-[#0f0f14] via-[#12121a] to-[#0f0f14] text-gray-200">
+      {/* Top overlay */}
+      <TopOverlay
+        turn={state.turn}
+        status={state.status}
+        winner={state.winner}
+      />
 
-      <div className="w-full max-w-5xl rounded-2xl border bg-white p-4 shadow-sm">
-        <svg viewBox={`${vb.minX} ${vb.minY} ${vb.width} ${vb.height}`} className="w-full h-auto">
-          {board.nodes.map((n) => {
-            const occ = state.pieces[n.id];
-            const isSel = n.id === selected || (path.length > 0 && n.id === path[path.length - 1]);
-            const isHi = highlighted.has(n.id);
+      {/* BOARD */}
+      <div
+        className="absolute left-0 top-0 w-full overflow-hidden"
+        style={{ height: `calc(100vh - ${BOTTOM_BAR_H}px)` }}
+      >
+        <svg
+          viewBox={paddedViewBox}
+          className="h-full w-full"
+          preserveAspectRatio="xMidYMid meet"
+        >
+          <g
+            style={{
+              transformOrigin: `${cx}px ${cy}px`,
+              transform: `rotate(${turnAngle}deg)`,
+              transition: "transform 300ms ease-in-out",
+            }}
+          >
+            {board.nodes.map((n) => {
+              const occ = state.pieces[n.id];
+              const isSel =
+                n.id === selected ||
+                (path.length > 0 && n.id === path[path.length - 1]);
+              const isHi = highlighted.has(n.id);
 
-            return (
-              <g key={n.id} onClick={() => onClickNode(n.id)} className="cursor-pointer">
-                <circle
-                  cx={n.x}
-                  cy={n.y}
-                  r={10}
-                  stroke="black"
-                  strokeWidth={isSel ? 2.5 : 1}
-                  fill={isHi ? "#e5e7eb" : "white"}
-                />
-                {occ && (
+              // Selection stroke matches the piece color (prevents “purple accents” on green moves)
+              const selColor = occ ? seatColor(occ) : activeColor;
+
+              return (
+                <g
+                  key={n.id}
+                  onClick={() => onClickNode(n.id)}
+                  className="cursor-pointer"
+                >
                   <circle
                     cx={n.x}
                     cy={n.y}
-                    r={7}
-                    fill={occ === "A" ? "#111827" : "#2563eb"}
+                    r={10}
+                    stroke={isSel ? selColor : "#27272a"}
+                    strokeWidth={isSel ? 2.5 : 1}
+                    fill={isHi ? "#1f1f2a" : "#15151d"}
+                    style={
+                      isSel
+                        ? { filter: `drop-shadow(0 0 6px ${selColor})` }
+                        : undefined
+                    }
                   />
-                )}
-              </g>
-            );
-          })}
 
-          {moveStart !== null && path.length > 0 && (
-            <polyline
-              fill="none"
-              stroke="#111827"
-              strokeWidth="2"
-              points={[
-                nodeById.get(moveStart),
-                ...path.map((id) => nodeById.get(id)),
-              ]
-                .filter(Boolean)
-                .map((p: any) => `${p.x},${p.y}`)
-                .join(" ")}
-            />
-          )}
+                  {occ && (
+                    <circle
+                      cx={n.x}
+                      cy={n.y}
+                      r={7}
+                      fill={seatColor(occ)}
+                      style={{
+                        filter: `drop-shadow(0 0 6px ${seatColor(occ)})`,
+                      }}
+                    />
+                  )}
+                </g>
+              );
+            })}
+
+            {moveStart !== null && path.length > 0 && (
+              <polyline
+                fill="none"
+                stroke={activeColor}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ filter: `drop-shadow(0 0 8px ${activeColor})` }}
+                points={[
+                  nodeById.get(moveStart),
+                  ...path.map((id) => nodeById.get(id)),
+                ]
+                  .filter(Boolean)
+                  .map((p: any) => `${p.x},${p.y}`)
+                  .join(" ")}
+              />
+            )}
+          </g>
         </svg>
       </div>
 
-      <div className="w-full max-w-5xl flex flex-wrap items-center gap-2">
-        <button
-          onClick={confirmMove}
-          disabled={path.length === 0 || state.status !== "playing"}
-          className="px-4 py-2 rounded-xl bg-black text-white disabled:opacity-40"
-        >
-          Confirm Move
-        </button>
-        <button onClick={resetSelection} className="px-4 py-2 rounded-xl border bg-white">
-          Cancel
-        </button>
-        <button
-          onClick={undo}
-          disabled={path.length === 0}
-          className="px-4 py-2 rounded-xl border bg-white disabled:opacity-40"
-        >
-          Undo
-        </button>
-
-        <div className="ml-auto text-sm text-gray-600">
-          Selected: {selected ?? "—"} | Path: {path.length ? path.join(" → ") : "—"}
-          {moveKind ? ` | Move: ${moveKind}` : ""}
-        </div>
-      </div>
-
-      <div className="w-full max-w-5xl text-sm text-gray-600">
-        Turn rule: one adjacent step OR a jump chain. Jump landings are computed by the server (supports long jumps).
-      </div>
+      {/* Bottom bar */}
+      <BottomBar
+        state={state}
+        selected={selected}
+        path={path}
+        moveKind={moveKind}
+        bottomBarHeight={BOTTOM_BAR_H}
+        onConfirm={confirmMove}
+        onUndo={undo}
+        onCancel={resetSelection}
+        onNewGame={newGame}
+      />
     </div>
   );
 }

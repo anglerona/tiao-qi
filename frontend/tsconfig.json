@@ -36,7 +36,7 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts",
     ".next/types/**/*.ts"
-  ],
+, "app/components/BottomBar.tsx"  ],
   "exclude": [
     "node_modules"
   ]
