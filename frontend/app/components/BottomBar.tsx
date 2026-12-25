@@ -1,4 +1,5 @@
 "use client";
+import { useRouter } from "next/navigation";
 
 export type Seat = "A" | "B";
 
@@ -36,19 +37,25 @@ export default function BottomBar({
   onCancel,
   onNewGame,
 }: Props) {
+  const router = useRouter();
+
   const canConfirm = state.status === "playing" && path.length > 0;
   const canUndo = path.length > 0;
 
+  const exitToModes = () => {
+    router.push("/"); // mode select page
+  };
+
   return (
     <div
-      className="fixed bottom-0 left-0 z-50 w-full border-t border-zinc-800 bg-[#12121a]/90 backdrop-blur-xl"
+      className="fixed bottom-0 left-0 z-50 w-full border-t border-zinc-700 bg-[#12121a]/90 backdrop-blur-xl"
       style={{ height: bottomBarHeight }}
     >
       <div className="mx-auto flex h-full max-w-6xl items-center gap-3 px-6">
         <button
           onClick={onConfirm}
           disabled={!canConfirm}
-          className="rounded-lg bg-purple-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-purple-500 disabled:opacity-30"
+          className="cursor-pointer rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black transition hover:bg-gray-300 disabled:opacity-30"
         >
           Confirm
         </button>
@@ -56,42 +63,33 @@ export default function BottomBar({
         <button
           onClick={onUndo}
           disabled={!canUndo}
-          className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800 disabled:opacity-30"
+          className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800 disabled:opacity-30"
         >
           Undo
         </button>
 
         <button
           onClick={onCancel}
-          className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800"
+          className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800"
         >
           Cancel
         </button>
 
         <button
           onClick={onNewGame}
-          className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800"
+          className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800"
         >
           New Game
         </button>
 
-        <div className="ml-auto text-right text-xs text-zinc-400">
-          <div>
-            Turn:{" "}
-            <span
-              className={`font-mono ${
-                state.turn === "A" ? "text-purple-400" : "text-green-400"
-              }`}
-            >
-              {state.turn}
-            </span>{" "}
-            • v{state.version}
-          </div>
-          <div className="opacity-60">
-            {selected !== null && <>Selected {selected} • </>}
-            {moveKind && <>Move {moveKind} • </>}
-            {path.length > 0 && <>Path {path.join("→")}</>}
-          </div>
+        <div className="ml-auto">
+          <button
+            onClick={exitToModes}
+            className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800"
+            title="Back to mode selection"
+          >
+            Exit Mode
+          </button>
         </div>
       </div>
     </div>
