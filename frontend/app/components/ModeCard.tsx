@@ -7,7 +7,6 @@ type Props = {
   desc: string;
   href: string;
   enabled?: boolean;
-  tag?: string;
 };
 
 export default function ModeCard({
@@ -15,7 +14,6 @@ export default function ModeCard({
   desc,
   href,
   enabled = true,
-  tag,
 }: Props) {
   const base =
     "group relative flex flex-col justify-between rounded-3xl border border-zinc-800 bg-[#12121a]/70 p-8 backdrop-blur-xl transition";
@@ -38,12 +36,6 @@ export default function ModeCard({
               {desc}
             </div>
           </div>
-
-          {tag && (
-            <div className="rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1 text-xs text-zinc-300">
-              {tag}
-            </div>
-          )}
         </div>
       </div>
 

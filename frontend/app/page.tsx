@@ -18,21 +18,18 @@ export default function ModeSelectPage() {
             desc="Play against an AI opponent."
             href="/play/solo"
             enabled={true}
-            tag="New"
           />
           <ModeCard
             title="Two Player (Local)"
             desc="Pass & play on one device."
             href="/play/local"
             enabled={true}
-            tag="Ready"
           />
           <ModeCard
             title="Two Player (Online)"
             desc="Invite a friend and play remotely."
             href="/play/online"
             enabled={true}
-            tag="Ready"
           />
         </div>
       </div>

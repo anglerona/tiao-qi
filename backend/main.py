@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import random
 import time
 import uuid
@@ -26,6 +27,7 @@ from rules import (
     legal_jump_landings,
     legal_step_landings,
     legal_jump_sequences,
+    other_seat,
 )
 
 app = FastAPI()
@@ -48,6 +50,10 @@ ROOM_SOCKETS: Dict[str, Dict[str, WebSocket]] = {}  # code -> sid -> ws
 
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROOM_TTL_SECONDS = 60 * 60  # 1 hour
+
+# A reload also closes the connection, so give players time to come back.
+RECONNECT_SECONDS = 15
+LEAVE_TIMERS: Dict[tuple[str, str], asyncio.Task] = {}  # (code, sid) -> timer
 
 
 def now_ts() -> float:
@@ -109,6 +115,61 @@ async def broadcast_state(code: str):
 
     for sid in dead:
         sockets.pop(sid, None)
+
+
+def seat_for_sid(room: dict, sid: str) -> Optional[str]:
+    """Returns "A" or "B", or None if this person is not in the room."""
+    for seat, seat_sid in room["seats"].items():
+        if seat_sid == sid:
+            return seat
+    return None
+
+
+async def forfeit_room(code: str, sid: str):
+    """The player with this sid leaves, so the other player wins."""
+    room = ROOMS.get(code)
+    if not room:
+        return
+    seat = seat_for_sid(room, sid)
+    state = GAMES.get(room["gameId"])
+    if not seat or not state:
+        return
+
+    # No opponent yet, or the game is already over: nobody to give the win to.
+    if room["status"] != "playing" or state["status"] != "playing":
+        return
+
+    GAMES[room["gameId"]] = {
+        **state,
+        "status": "finished",
+        "winner": other_seat(seat),
+        "version": state["version"] + 1,
+        "lastMove": {
+            "kind": "forfeit",
+            "seat": seat,
+            "detail": f"Player {seat} left the game",
+        },
+    }
+    room["status"] = "finished"
+    await broadcast_state(code)
+
+
+def cancel_leave_timer(code: str, sid: str):
+    timer = LEAVE_TIMERS.pop((code, sid), None)
+    if timer:
+        timer.cancel()
+
+
+def start_leave_timer(code: str, sid: str):
+    """The player loses if they do not reconnect in time."""
+
+    async def wait_then_forfeit():
+        await asyncio.sleep(RECONNECT_SECONDS)
+        LEAVE_TIMERS.pop((code, sid), None)
+        await forfeit_room(code, sid)
+
+    cancel_leave_timer(code, sid)
+    LEAVE_TIMERS[(code, sid)] = asyncio.create_task(wait_then_forfeit())
 
 
 def new_game_state() -> dict:
@@ -439,6 +500,16 @@ async def ws_room(
 
     ROOM_SOCKETS.setdefault(code, {})
     ROOM_SOCKETS[code][sid_val] = websocket
+    cancel_leave_timer(code, sid_val)
+
+    # The other player may have left before this one arrived.
+    for other_sid in room["seats"].values():
+        if (
+            other_sid
+            and other_sid not in ROOM_SOCKETS[code]
+            and (code, other_sid) not in LEAVE_TIMERS
+        ):
+            start_leave_timer(code, other_sid)
 
     await broadcast_state(code)
 
@@ -453,8 +524,13 @@ async def ws_room(
         pass
     finally:
         sockets = ROOM_SOCKETS.get(code, {})
-        sockets.pop(sid_val, None)
-        
+        # After a quick reload, the new connection may already be here. Keep it.
+        if sockets.get(sid_val) is websocket:
+            sockets.pop(sid_val)
+        if sid_val not in sockets and code in ROOMS and seat_for_sid(room, sid_val):
+            start_leave_timer(code, sid_val)
+
+
 @app.post("/room/{code}/leave")
 async def room_leave(
     code: str,

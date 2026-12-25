@@ -23,6 +23,7 @@ type Props = {
   onUndo: () => void;
   onCancel: () => void;
   onNewGame: () => void;
+  onExit?: () => Promise<void>; // runs before going back to mode select
 };
 
 export default function BottomBar({
@@ -36,13 +37,15 @@ export default function BottomBar({
   onUndo,
   onCancel,
   onNewGame,
+  onExit,
 }: Props) {
   const router = useRouter();
 
   const canConfirm = state.status === "playing" && path.length > 0;
   const canUndo = path.length > 0;
 
-  const exitToModes = () => {
+  const exitToModes = async () => {
+    await onExit?.();
     router.push("/"); // mode select page
   };
 
@@ -88,7 +91,7 @@ export default function BottomBar({
             className="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-gray-300 transition hover:bg-zinc-800"
             title="Back to mode selection"
           >
-            Exit Mode
+            Exit Game
           </button>
         </div>
       </div>

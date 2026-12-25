@@ -87,7 +87,8 @@ export default function OnlineGameScreen({ code }: { code: string }) {
     return landings;
   };
 
-  // ✅ NEW: explicit leave (reliable)
+  // Used by the buttons. A closed tab is handled by the server: it sees the
+  // connection drop, waits a little (it may be a reload), then ends the game.
   const leaveRoom = async () => {
     if (!roomCode) return;
     try {
@@ -142,26 +143,38 @@ export default function OnlineGameScreen({ code }: { code: string }) {
           sid ? `?sid=${encodeURIComponent(sid)}` : ""
         }`;
 
-        const ws = new WebSocket(wsUrl);
-        wsRef.current = ws;
+        const connect = () => {
+          if (cancelled) return;
+          let refused = false;
 
-        ws.onopen = () => setConnected(true);
-        ws.onclose = () => setConnected(false);
-        ws.onerror = () => setConnected(false);
+          const ws = new WebSocket(wsUrl);
+          wsRef.current = ws;
 
-        ws.onmessage = (evt) => {
-          try {
-            const msg = JSON.parse(evt.data);
-            if (msg.type === "state") {
-              setState(msg.state);
-              setRoomStatus(msg.room?.status || "playing");
-              jumpCacheRef.current.clear();
-              resetSelection();
-            } else if (msg.type === "error") {
-              console.error("WS error:", msg.detail);
-            }
-          } catch {}
+          ws.onopen = () => setConnected(true);
+          ws.onerror = () => setConnected(false);
+          ws.onclose = () => {
+            setConnected(false);
+            // Lost connection: the server waits a little, so try to come back.
+            if (!cancelled && !refused) setTimeout(connect, 2000);
+          };
+
+          ws.onmessage = (evt) => {
+            try {
+              const msg = JSON.parse(evt.data);
+              if (msg.type === "state") {
+                setState(msg.state);
+                setRoomStatus(msg.room?.status || "playing");
+                jumpCacheRef.current.clear();
+                resetSelection();
+              } else if (msg.type === "error") {
+                refused = true;
+                console.error("WS error:", msg.detail);
+              }
+            } catch {}
+          };
         };
+
+        connect();
       } catch (e: any) {
         console.error(e);
         if (!cancelled) {
@@ -177,26 +190,6 @@ export default function OnlineGameScreen({ code }: { code: string }) {
       cancelled = true;
       wsRef.current?.close();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode]);
-
-  // ✅ NEW: best-effort leave on tab close/navigation
-  useEffect(() => {
-    if (!roomCode) return;
-
-    const onPageHide = () => {
-      leaveRoom();
-      wsRef.current?.close();
-    };
-
-    window.addEventListener("pagehide", onPageHide);
-    window.addEventListener("beforeunload", onPageHide);
-
-    return () => {
-      window.removeEventListener("pagehide", onPageHide);
-      window.removeEventListener("beforeunload", onPageHide);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomCode]);
 
   useEffect(() => {
@@ -528,11 +521,12 @@ export default function OnlineGameScreen({ code }: { code: string }) {
         onUndo={undo}
         onCancel={resetSelection}
         onNewGame={async () => {
-          // ✅ Exit Mode = explicit forfeit, so opponent gets message immediately
+          // Leaving = explicit forfeit, so opponent gets message immediately
           await leaveRoom();
           wsRef.current?.close();
           window.location.href = "/play/online";
         }}
+        onExit={leaveRoom}
       />
     </div>
   );
