@@ -2,6 +2,10 @@
 
 A Chinese checkers game for the browser. Play alone, with a friend on the same computer, or online with a room code.
 
+**Play it at [tiao-qi.vercel.app](https://tiao-qi.vercel.app)**
+
+The first load can take about a minute, because the free server sleeps when nobody is playing. If the game cannot reach the server, turn off your ad blocker for the site and reload.
+
 ![A solo game in progress, with a jump ready to confirm](docs/images/solo.png)
 
 ## Game modes
@@ -85,6 +89,8 @@ The address has a password in it, so never put it in this repo.
 
 The **frontend** (Next.js, React, TypeScript, Tailwind CSS) draws the board and handles clicks. The **backend** (Python, FastAPI) keeps each game and checks every move. They talk over HTTP. Online games also use a WebSocket, so the server can send new moves to both players.
 
+The live game runs the frontend on [Vercel](https://vercel.com/) and the backend on [Render](https://render.com/), and saves games in a [Neon](https://neon.com/) Postgres database.
+
 ```text
 backend/
   board.py     The 121 holes of the star, and which ones touch
@@ -128,7 +134,6 @@ While the backend is running, you can see the full list of API routes at [localh
 
 **Add**
 
-- [ ] Put the game on the internet, so friends can join from other computers
 - [ ] Support 3, 4, 5 players in a game
 - [ ] Add a hard level for the computer player, which also thinks about your moves
 - [ ] Add a button to copy the room link
