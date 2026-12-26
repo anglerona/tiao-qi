@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 import time
 import uuid
+from contextlib import asynccontextmanager
 from typing import Dict, Literal, Optional
 
 from fastapi import (
@@ -12,6 +14,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     WebSocket,
     WebSocketDisconnect,
 )
@@ -19,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import storage
 from ai import easy_move, medium_move
 from board import HOME_A_ID, HOME_B_ID, get_board_render_data
 from rules import (
@@ -29,12 +33,37 @@ from rules import (
     other_seat,
     swap_holes,
 )
+from storage import GAMES, ROOMS, StorageError
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    storage.start()
+    yield
+    storage.stop()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(StorageError)
+async def storage_error(_request: Request, _error: StorageError):
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Could not reach the saved games. Try again."},
+    )
+
+
+# The websites that may use this API, separated by commas.
+ALLOWED_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+    if origin.strip()
+]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,  # cookies allowed (optional now)
     allow_methods=["*"],
     allow_headers=["*"],
@@ -43,17 +72,19 @@ app.add_middleware(
 BOARD = get_board_render_data(size=18.0, padding=28.0)
 NODE_IDS = [n["id"] for n in BOARD["nodes"]]
 
-GAMES: Dict[str, dict] = {}
-
-ROOMS: Dict[str, dict] = {}  # code -> room dict
 ROOM_SOCKETS: Dict[str, Dict[str, WebSocket]] = {}  # code -> sid -> ws
 
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-ROOM_TTL_SECONDS = 60 * 60  # 1 hour
+ROOM_TTL_SECONDS = 24 * 60 * 60  # 1 day
 
 # A reload also closes the connection, so give players time to come back.
 RECONNECT_SECONDS = 15
+# After a server restart, both players have to find their way back. One may be
+# much faster than the other, so be more patient.
+RESTART_RECONNECT_SECONDS = 120
 LEAVE_TIMERS: Dict[tuple[str, str], asyncio.Task] = {}  # (code, sid) -> timer
+# Players who connected since the server started: (code, sid)
+SEEN_PLAYERS: set[tuple[str, str]] = set()
 
 
 def now_ts() -> float:
@@ -71,9 +102,34 @@ def room_cleanup():
         ROOM_SOCKETS.pop(code, None)
         room = ROOMS.pop(code, None)
         if room:
+            for sid in room["seats"].values():
+                SEEN_PLAYERS.discard((code, sid))
             gid = room.get("gameId")
             if gid:
                 GAMES.pop(gid, None)
+
+
+async def load_room(code: str) -> Optional[dict]:
+    """
+    Finds a room, and gets its game ready in GAMES. This may ask the database,
+    so it runs in a thread and other players do not have to wait.
+    """
+
+    def load():
+        room = storage.get_room(code)
+        if room:
+            storage.get_game(room["gameId"])
+        return room
+
+    return await asyncio.to_thread(load)
+
+
+async def save_room_and_game(room: dict):
+    def save():
+        storage.save_game(room["gameId"])
+        storage.save_room(room)
+
+    await asyncio.to_thread(save)
 
 
 def get_or_set_sid(existing_sid: Optional[str]) -> tuple[str, Optional[str]]:
@@ -152,6 +208,7 @@ async def forfeit_room(code: str, sid: str):
     }
     room["status"] = "finished"
     await broadcast_state(code)
+    await save_room_and_game(room)
 
 
 def cancel_leave_timer(code: str, sid: str):
@@ -160,11 +217,11 @@ def cancel_leave_timer(code: str, sid: str):
         timer.cancel()
 
 
-def start_leave_timer(code: str, sid: str):
+def start_leave_timer(code: str, sid: str, seconds: float):
     """The player loses if they do not reconnect in time."""
 
     async def wait_then_forfeit():
-        await asyncio.sleep(RECONNECT_SECONDS)
+        await asyncio.sleep(seconds)
         LEAVE_TIMERS.pop((code, sid), None)
         await forfeit_room(code, sid)
 
@@ -222,12 +279,14 @@ def game_new():
     game_id = str(uuid.uuid4())
     state = new_game_state()
     GAMES[game_id] = state
+    storage.save_game(game_id)
+    storage.delete_old()
     return {"gameId": game_id, "state": state}
 
 
 @app.get("/game/{game_id}")
 def game_get(game_id: str):
-    state = GAMES.get(game_id)
+    state = storage.get_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
     return {"state": state}
@@ -242,7 +301,7 @@ class MoveRequest(BaseModel):
 
 @app.post("/game/{game_id}/move")
 def game_move(game_id: str, req: MoveRequest):
-    state = GAMES.get(game_id)
+    state = storage.get_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
 
@@ -256,12 +315,13 @@ def game_move(game_id: str, req: MoveRequest):
 
     new_state = apply_move(state, move)
     GAMES[game_id] = new_state
+    storage.save_game(game_id)
     return {"state": new_state}
 
 
 @app.get("/game/{game_id}/jump_landings/{node_id}")
 def jump_landings(game_id: str, node_id: int):
-    state = GAMES.get(game_id)
+    state = storage.get_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
     return {"jumpLandings": jump_landings_for_turn(state, node_id)}
@@ -274,7 +334,7 @@ class AiMoveRequest(BaseModel):
 
 @app.post("/game/{game_id}/ai_move")
 def game_ai_move(game_id: str, req: AiMoveRequest):
-    state = GAMES.get(game_id)
+    state = storage.get_game(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
 
@@ -300,6 +360,7 @@ def game_ai_move(game_id: str, req: AiMoveRequest):
 
     new_state = apply_move(state, move)
     GAMES[game_id] = new_state
+    storage.save_game(game_id)
     return {"state": new_state, "move": {"seat": seat, "from": move.start, "path": move.path}}
 
 
@@ -329,7 +390,7 @@ def room_new(
     GAMES[game_id] = state
 
     code = gen_code()
-    while code in ROOMS:
+    while storage.get_room(code):
         code = gen_code()
 
     ROOMS[code] = {
@@ -342,6 +403,9 @@ def room_new(
         "expiresAt": now_ts() + ROOM_TTL_SECONDS,
     }
     ROOM_SOCKETS.setdefault(code, {})
+    storage.save_game(game_id)
+    storage.save_room(ROOMS[code])
+    storage.delete_old()
 
     body = {"code": code, "seat": "A", "state": state, "sid": sid_val}
     if cookie_val:
@@ -374,7 +438,7 @@ def room_join(
     sid_val, cookie_val = get_or_set_sid(existing_sid)
 
     code = req.code.strip().upper()
-    room = ROOMS.get(code)
+    room = storage.get_room(code)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
 
@@ -393,9 +457,10 @@ def room_join(
     room["expiresAt"] = now_ts() + ROOM_TTL_SECONDS
 
     gid = room["gameId"]
-    state = GAMES.get(gid)
+    state = storage.get_game(gid)
     if not state:
         raise HTTPException(status_code=500, detail="Game state missing")
+    storage.save_room(room)
 
     body = {"code": code, "seat": seat, "state": state, "sid": sid_val}
     if cookie_val:
@@ -408,12 +473,12 @@ def room_join(
 @app.get("/room/{code}/jump_landings/{node_id}")
 def room_jump_landings(code: str, node_id: int):
     code = code.strip().upper()
-    room = ROOMS.get(code)
+    room = storage.get_room(code)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
 
     gid = room["gameId"]
-    state = GAMES.get(gid)
+    state = storage.get_game(gid)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
 
@@ -440,7 +505,7 @@ async def room_move(
         raise HTTPException(status_code=401, detail="Missing session. Join/create first.")
 
     code = code.strip().upper()
-    room = ROOMS.get(code)
+    room = await load_room(code)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
 
@@ -469,6 +534,7 @@ async def room_move(
     room["expiresAt"] = now_ts() + ROOM_TTL_SECONDS
 
     await broadcast_state(code)
+    await save_room_and_game(room)
     return {"ok": True, "state": new_state}
 
 
@@ -488,7 +554,11 @@ async def ws_room(
         return
 
     code = code.strip().upper()
-    room = ROOMS.get(code)
+    try:
+        room = await load_room(code)
+    except StorageError:
+        await websocket.close()  # the player's page will try again
+        return
     if not room:
         await websocket.send_json({"type": "error", "detail": "Room not found"})
         await websocket.close()
@@ -496,6 +566,7 @@ async def ws_room(
 
     ROOM_SOCKETS.setdefault(code, {})
     ROOM_SOCKETS[code][sid_val] = websocket
+    SEEN_PLAYERS.add((code, sid_val))
     cancel_leave_timer(code, sid_val)
 
     # The other player may have left before this one arrived.
@@ -505,7 +576,12 @@ async def ws_room(
             and other_sid not in ROOM_SOCKETS[code]
             and (code, other_sid) not in LEAVE_TIMERS
         ):
-            start_leave_timer(code, other_sid)
+            seen = (code, other_sid) in SEEN_PLAYERS
+            start_leave_timer(
+                code,
+                other_sid,
+                RECONNECT_SECONDS if seen else RESTART_RECONNECT_SECONDS,
+            )
 
     await broadcast_state(code)
 
@@ -524,7 +600,7 @@ async def ws_room(
         if sockets.get(sid_val) is websocket:
             sockets.pop(sid_val)
         if sid_val not in sockets and code in ROOMS and seat_for_sid(room, sid_val):
-            start_leave_timer(code, sid_val)
+            start_leave_timer(code, sid_val, RECONNECT_SECONDS)
 
 
 @app.post("/room/{code}/leave")
@@ -538,7 +614,7 @@ async def room_leave(
         raise HTTPException(status_code=401, detail="Missing session. Join/create first.")
 
     code = code.strip().upper()
-    room = ROOMS.get(code)
+    room = await load_room(code)
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
 

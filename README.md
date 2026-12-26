@@ -18,7 +18,9 @@ Each online player sees their own pieces at the bottom:
 | --- | --- |
 | ![Online game seen by player A](docs/images/online-player-a.png) | ![The same game seen by player B](docs/images/online-player-b.png) |
 
-If a player leaves an online game, the other player wins. After a reload or a lost connection, a player has 15 seconds to come back.
+If a player leaves an online game, the other player wins. After a reload or a lost connection, a player has 15 seconds to come back. If the server itself restarted, they have 2 minutes.
+
+In Solo and Local, choose **Continue game** to go back to your last unfinished game.
 
 ## How to play
 
@@ -39,7 +41,7 @@ Pieces are never captured.
 
 ## Run it on your computer
 
-You need [Python](https://www.python.org/) 3.9 or newer (tested with 3.11) and [Node.js](https://nodejs.org/) 20.9 or newer. The game is two programs, so use two terminals. Both start in the main project folder.
+You need [Python](https://www.python.org/) 3.10 or newer (tested with 3.11) and [Node.js](https://nodejs.org/) 20.9 or newer. The game is two programs, so use two terminals. Both start in the main project folder.
 
 **Terminal 1: backend**
 
@@ -69,9 +71,15 @@ npm install
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). If the game stays on "Loading…", check that the backend is running.
+Open [localhost:3000](http://localhost:3000). If the game stays on "Loading…" or "Waking up the server…", check that the backend is running.
 
 To test online mode by yourself, use one normal window and one private window. Two normal tabs count as the same player.
+
+### Saving games (optional)
+
+Without a database, games are kept in memory and are lost when the backend restarts. To keep them, set `DATABASE_URL` to the address of a Postgres database before you start the backend. The tables are made for you.
+
+The address has a password in it, so never put it in this repo.
 
 ## How it works
 
@@ -82,25 +90,33 @@ backend/
   board.py     The 121 holes of the star, and which ones touch
   rules.py     Legal moves, move checks, and winning
   ai.py        The computer player
+  storage.py   Keeps games and rooms, and saves them in the database
   main.py      The API and online rooms
 frontend/app/
   page.tsx     The start page
   play/        One page for each game mode
+  api.ts       The backend address, and waiting for it to wake up
+  savedGame.ts Remembers which game to continue
   components/
+    SoloStart.tsx          Choose a level, or continue a solo game
+    LocalStart.tsx         Start or continue a local game
+    StartScreen.tsx        The look of those two screens
     GameScreen.tsx         Solo and local games
     OnlineGameScreen.tsx   Online games
     TopOverlay.tsx         Whose turn it is, and who won
     BottomBar.tsx          The buttons under the board
     swapHoles.ts           Which pieces you can swap with
+    WakingNote.tsx         The "Waking up the server…" message
 ```
 
 While the backend is running, you can see the full list of API routes at [localhost:8000/docs](http://localhost:8000/docs).
 
 ## Current limits
 
-- Games are kept in memory. They are lost when the backend restarts.
-- An online room closes one hour after the last join or move.
-- The addresses `localhost:3000` and `localhost:8000` are written in the code, so the game only runs on one computer until you change them.
+- Without a database, games are lost when the backend restarts or sleeps.
+- With a database, a game is deleted 7 days after its last move.
+- An online room closes one day after the last join or move.
+- **Continue game** only works in the same browser, and only for your last game in each mode.
 
 ## To do
 
@@ -112,12 +128,11 @@ While the backend is running, you can see the full list of API routes at [localh
 
 **Add**
 
-- [ ] Move the `localhost` addresses into settings, then put the game on the internet so friends can join from other computers
+- [ ] Put the game on the internet, so friends can join from other computers
 - [ ] Support 3, 4, 5 players in a game
 - [ ] Add a hard level for the computer player, which also thinks about your moves
 - [ ] Add a button to copy the room link
 - [ ] Show the last move on the board, so you can see what your opponent did
-- [ ] Save games in a database, so a restart does not delete them
 
 **Clean up**
 

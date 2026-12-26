@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-
-const API = "http://localhost:8000";
+import WakingNote from "@/app/components/WakingNote";
+import { API, waitForServer } from "@/app/api";
 
 const getSid = () =>
   typeof window === "undefined" ? null : localStorage.getItem("sid");
@@ -22,6 +22,7 @@ export default function OnlineLobbyPage() {
     setBusy(true);
     setErr(null);
     try {
+      await waitForServer();
       const res = await fetch(`${API}/room/new`, {
         method: "POST",
         credentials: "include",
@@ -48,6 +49,7 @@ export default function OnlineLobbyPage() {
     setBusy(true);
     setErr(null);
     try {
+      await waitForServer();
       const res = await fetch(`${API}/room/join`, {
         method: "POST",
         headers: {
@@ -103,6 +105,7 @@ export default function OnlineLobbyPage() {
           </button>
         </div>
 
+        {busy && <WakingNote />}
         {err && <div className="mt-4 text-sm text-red-400">{err}</div>}
       </div>
     </div>

@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import BottomBar, { type GameState } from "./BottomBar";
 import TopOverlay from "./TopOverlay";
+import WakingNote from "./WakingNote";
 import { swapHoles } from "./swapHoles";
+import { API, fetchWithRetry } from "../api";
+import { forgetGame, rememberGame } from "../savedGame";
 
 type BoardNode = { id: number; q: number; r: number; x: number; y: number };
 type BoardData = {
@@ -20,8 +23,6 @@ type BoardData = {
 type Mode = "local" | "solo" | "online";
 export type Difficulty = "easy" | "medium";
 
-const API = "http://localhost:8000";
-
 // Rotate so the current player's home points DOWN.
 const BASE_ANGLE_A_POINTS_DOWN = 90;
 
@@ -32,12 +33,14 @@ type Props = {
   mode: Mode;
   difficulty?: Difficulty; // solo only
   onNewGame?: () => void; // replaces the usual restart
+  continueId?: string; // a saved game to go on with
 };
 
 export default function GameScreen({
   mode,
   difficulty = "easy",
   onNewGame,
+  continueId,
 }: Props) {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [gameId, setGameId] = useState<string | null>(null);
@@ -52,6 +55,8 @@ export default function GameScreen({
   const [legalJumpLandings, setLegalJumpLandings] = useState<number[]>([]);
 
   const [aiThinking, setAiThinking] = useState(false);
+  const [waiting, setWaiting] = useState(false); // for the server
+  const [confirming, setConfirming] = useState(false);
 
   const jumpCacheRef = useRef<Map<string, number[]>>(new Map());
 
@@ -76,7 +81,9 @@ export default function GameScreen({
     const cached = jumpCacheRef.current.get(cacheKey);
     if (cached) return cached;
 
-    const res = await fetch(`${API}/game/${gameId}/jump_landings/${fromId}`);
+    const res = await fetchWithRetry(
+      `${API}/game/${gameId}/jump_landings/${fromId}`,
+    );
     const data = await res.json();
     const landings: number[] = Array.isArray(data.jumpLandings)
       ? data.jumpLandings
@@ -85,6 +92,29 @@ export default function GameScreen({
     return landings;
   };
 
+  const showState = (next: GameState) => {
+    setState(next);
+    jumpCacheRef.current.clear();
+    resetSelection();
+  };
+
+  const startNewGame = async () => {
+    const g = await fetchWithRetry(`${API}/game/new`, { method: "POST" }).then(
+      (r) => r.json(),
+    );
+    setGameId(g.gameId);
+    showState(g.state);
+  };
+
+  // Gets the game from the server. Returns null if it no longer exists.
+  const loadGame = async (id: string): Promise<GameState | null> => {
+    const res = await fetchWithRetry(`${API}/game/${id}`);
+    return res.ok ? (await res.json()).state : null;
+  };
+
+  const isAiTurn = (s: GameState) =>
+    mode === "solo" && s.status === "playing" && s.turn === "B";
+
   const newGame = async () => {
     if (aiThinking) return;
     if (onNewGame) {
@@ -92,74 +122,88 @@ export default function GameScreen({
       return;
     }
 
-    const g = await fetch(`${API}/game/new`, { method: "POST" }).then((r) =>
-      r.json(),
-    );
-    setGameId(g.gameId);
-    setState(g.state);
-    jumpCacheRef.current.clear();
-    resetSelection();
+    await startNewGame();
   };
 
-  const aiMoveAfterHuman = async (freshState: GameState) => {
-    if (!gameId) return;
-
+  const playAiMove = async (id: string, version: number) => {
     setAiThinking(true);
     try {
       await new Promise((r) => setTimeout(r, 350));
 
-      const res = await fetch(`${API}/game/${gameId}/ai_move`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          difficulty,
-          clientVersion: freshState.version,
-        }),
-      });
+      while (true) {
+        const res = await fetch(`${API}/game/${id}/ai_move`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ difficulty, clientVersion: version }),
+        }).catch(() => null);
 
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.detail || "AI move failed");
-        return;
+        if (res?.ok) {
+          showState((await res.json()).state);
+          return;
+        }
+
+        // The server may have restarted, before or after it saved the move.
+        // Look at the game to find out, and only ask again if needed.
+        const fresh = await loadGame(id);
+        if (!fresh) {
+          alert("This game no longer exists. Please start a new one.");
+          return;
+        }
+        showState(fresh);
+        if (!isAiTurn(fresh)) return;
+        version = fresh.version;
+        await new Promise((r) => setTimeout(r, 2000));
       }
-
-      setState(data.state);
-      jumpCacheRef.current.clear();
-      resetSelection();
     } finally {
       setAiThinking(false);
     }
   };
 
   const confirmMove = async () => {
-    if (aiThinking) return;
+    if (aiThinking || confirming) return;
     if (!state || !gameId) return;
     if (moveStart === null || path.length === 0) return;
 
-    const res = await fetch(`${API}/game/${gameId}/move`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        seat: state.turn,
-        from: moveStart,
-        path,
-        clientVersion: state.version,
-      }),
-    });
+    let next: GameState | null = null;
+    setConfirming(true);
+    try {
+      const res = await fetch(`${API}/game/${gameId}/move`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          seat: state.turn,
+          from: moveStart,
+          path,
+          clientVersion: state.version,
+        }),
+      }).catch(() => null);
 
-    const data = await res.json();
-    if (!res.ok) {
-      alert(data.detail || "Move failed");
+      if (res?.ok) {
+        next = (await res.json()).state;
+      } else if (res && res.status !== 409 && res.status < 500) {
+        const data = await res.json();
+        alert(data.detail || "Move failed");
+        return;
+      } else {
+        // We do not know if the move was saved, so ask for the real board.
+        next = await loadGame(gameId);
+      }
+    } finally {
+      setConfirming(false);
+    }
+
+    if (!next) {
+      alert("This game no longer exists. Please start a new one.");
+      return;
+    }
+    // Same board as before: keep the chosen path, so they can press Confirm.
+    if (next.version === state.version) {
+      alert("Your move was not saved. Please press Confirm again.");
       return;
     }
 
-    setState(data.state);
-    jumpCacheRef.current.clear();
-    resetSelection();
-
-    if (mode === "solo" && data.state?.status === "playing") {
-      await aiMoveAfterHuman(data.state as GameState);
-    }
+    showState(next);
+    if (isAiTurn(next)) await playAiMove(gameId, next.version);
   };
 
   const undo = () => {
@@ -171,21 +215,40 @@ export default function GameScreen({
   };
 
   useEffect(() => {
-    // Init board + new game on mount
+    // Get the board, then go on with the saved game or start a new one.
     (async () => {
-      const b = await fetch(`${API}/board`).then((r) => r.json());
+      const b = await fetchWithRetry(`${API}/board`).then((r) => r.json());
       setBoard(b);
 
-      const g = await fetch(`${API}/game/new`, { method: "POST" }).then((r) =>
-        r.json(),
-      );
-      setGameId(g.gameId);
-      setState(g.state);
-      jumpCacheRef.current.clear();
-      resetSelection();
+      if (continueId) {
+        const saved = await loadGame(continueId);
+        if (saved) {
+          setGameId(continueId);
+          showState(saved);
+          if (isAiTurn(saved)) await playAiMove(continueId, saved.version);
+          return;
+        }
+        forgetGame(mode === "solo" ? "solo" : "local", continueId);
+        alert("Your saved game no longer exists. Starting a new one.");
+      }
+
+      await startNewGame();
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Remember this game after the first move, until it is over.
+  useEffect(() => {
+    if (!gameId || !state || mode === "online") return;
+    if (state.status === "finished") {
+      forgetGame(mode, gameId);
+    } else if (state.version > 1) {
+      rememberGame(mode, {
+        gameId,
+        ...(mode === "solo" ? { difficulty } : {}),
+      });
+    }
+  }, [gameId, state, mode, difficulty]);
 
   useEffect(() => {
     if (!board || !state) return;
@@ -203,7 +266,9 @@ export default function GameScreen({
 
       if (moveStart !== null && path.length > 0 && moveKind === "jump") {
         const cur = path[path.length - 1];
+        setWaiting(true);
         const jumps = await fetchJumpLandings(cur, state.version);
+        setWaiting(false);
 
         if (!cancelled) {
           setLegalSteps([]);
@@ -217,7 +282,9 @@ export default function GameScreen({
         const steps = (board.neighbors[selected] || []).filter(
           (nb) => state.pieces[nb] === null || swaps.includes(nb),
         );
+        setWaiting(true);
         const jumps = await fetchJumpLandings(selected, state.version);
+        setWaiting(false);
 
         if (!cancelled) {
           setLegalSteps(steps);
@@ -299,6 +366,7 @@ export default function GameScreen({
           <div className="mt-2 text-xs text-zinc-500">
             Initializing board + session
           </div>
+          <WakingNote />
         </div>
       </div>
     );
@@ -353,6 +421,12 @@ export default function GameScreen({
           <div className="rounded-full border border-zinc-800 bg-[#12121a]/80 px-3 py-1 text-xs text-zinc-300 backdrop-blur-xl">
             AI thinking…
           </div>
+        </div>
+      )}
+
+      {(waiting || confirming) && (
+        <div className="pointer-events-none absolute left-1/2 top-4 z-50 -translate-x-1/2">
+          <WakingNote />
         </div>
       )}
 

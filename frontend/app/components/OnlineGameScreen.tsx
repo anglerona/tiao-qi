@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import BottomBar, { type GameState } from "./BottomBar";
 import TopOverlay from "./TopOverlay";
+import WakingNote from "./WakingNote";
 import { swapHoles } from "./swapHoles";
+import { API, WS_BASE, fetchWithRetry } from "../api";
 
 type BoardNode = { id: number; q: number; r: number; x: number; y: number };
 type BoardData = {
@@ -17,8 +19,9 @@ type BoardData = {
   dirs: [number, number][];
 };
 
-const API = "http://localhost:8000";
-const WS_BASE = "ws://localhost:8000";
+// A free server sleeps after 15 quiet minutes. This keeps it awake while
+// someone is thinking about a move.
+const PING_MS = 60_000;
 
 const BASE_ANGLE_A_POINTS_DOWN = 90;
 const BOTTOM_BAR_H = 84;
@@ -74,12 +77,15 @@ export default function OnlineGameScreen({ code }: { code: string }) {
     const cached = jumpCacheRef.current.get(cacheKey);
     if (cached) return cached;
 
-    const res = await fetch(`${API}/room/${roomCode}/jump_landings/${fromId}`, {
-      credentials: "include",
-      headers: {
-        ...(getSid() ? { "X-Session-Id": getSid() as string } : {}),
+    const res = await fetchWithRetry(
+      `${API}/room/${roomCode}/jump_landings/${fromId}`,
+      {
+        credentials: "include",
+        headers: {
+          ...(getSid() ? { "X-Session-Id": getSid() as string } : {}),
+        },
       },
-    });
+    );
     const data = await res.json();
     const landings: number[] = Array.isArray(data.jumpLandings)
       ? data.jumpLandings
@@ -107,7 +113,7 @@ export default function OnlineGameScreen({ code }: { code: string }) {
 
   useEffect(() => {
     (async () => {
-      const b = await fetch(`${API}/board`).then((r) => r.json());
+      const b = await fetchWithRetry(`${API}/board`).then((r) => r.json());
       setBoard(b);
     })();
   }, []);
@@ -119,7 +125,7 @@ export default function OnlineGameScreen({ code }: { code: string }) {
 
     const joinThenConnect = async () => {
       try {
-        const res = await fetch(`${API}/room/join`, {
+        const res = await fetchWithRetry(`${API}/room/join`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -147,13 +153,21 @@ export default function OnlineGameScreen({ code }: { code: string }) {
         const connect = () => {
           if (cancelled) return;
           let refused = false;
+          let pingTimer: ReturnType<typeof setInterval> | undefined;
 
           const ws = new WebSocket(wsUrl);
           wsRef.current = ws;
 
-          ws.onopen = () => setConnected(true);
+          ws.onopen = () => {
+            setConnected(true);
+            pingTimer = setInterval(
+              () => ws.send(JSON.stringify({ type: "ping" })),
+              PING_MS,
+            );
+          };
           ws.onerror = () => setConnected(false);
           ws.onclose = () => {
+            clearInterval(pingTimer);
             setConnected(false);
             // Lost connection: the server waits a little, so try to come back.
             if (!cancelled && !refused) setTimeout(connect, 2000);
@@ -311,7 +325,12 @@ export default function OnlineGameScreen({ code }: { code: string }) {
         path,
         clientVersion: state.version,
       }),
-    });
+    }).catch(() => null);
+
+    if (!res) {
+      alert("Could not reach the server. Please try again in a moment.");
+      return;
+    }
 
     const data = await res.json();
     if (!res.ok) {
@@ -363,6 +382,7 @@ export default function OnlineGameScreen({ code }: { code: string }) {
             Room <span className="font-mono">{roomCode}</span> •{" "}
             {connected ? "connected" : "connecting"}
           </div>
+          <WakingNote />
         </div>
       </div>
     );
