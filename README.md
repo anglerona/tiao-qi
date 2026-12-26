@@ -8,7 +8,7 @@ A Chinese checkers game for the browser. Play alone, with a friend on the same c
 
 ![The start page with three game modes](docs/images/home.png)
 
-- **Solo:** play against the computer. It picks a random legal move, so it is easy to beat.
+- **Solo:** play against the computer. Before the game, choose **Easy** (random moves) or **Medium** (heads for the goal and plans one move ahead).
 - **Two Player (Local):** share one device. The board turns to face the player whose turn it is.
 - **Two Player (Online):** create a room and send the code to a friend. Moves show up on both screens right away.
 
@@ -34,6 +34,8 @@ There are two kinds of moves, and you cannot mix them in one turn:
 - **Jump:** hop over one piece, yours or your opponent's, and land the same distance on the other side. The piece can be far away, as long as every other hole on the way is empty.
 
 Pieces are never captured.
+
+**Swap rule:** a player cannot block you forever by leaving a piece in your goal. When your goal has no empty holes, you can step or jump onto an opponent's piece there. The two pieces trade places, and your turn ends. You still need all 10 of your pieces in the goal to win.
 
 ## Run it on your computer
 
@@ -79,7 +81,8 @@ The **frontend** (Next.js, React, TypeScript, Tailwind CSS) draws the board and 
 backend/
   board.py     The 121 holes of the star, and which ones touch
   rules.py     Legal moves, move checks, and winning
-  main.py      The API, the computer player, and online rooms
+  ai.py        The computer player
+  main.py      The API and online rooms
 frontend/app/
   page.tsx     The start page
   play/        One page for each game mode
@@ -88,6 +91,7 @@ frontend/app/
     OnlineGameScreen.tsx   Online games
     TopOverlay.tsx         Whose turn it is, and who won
     BottomBar.tsx          The buttons under the board
+    swapHoles.ts           Which pieces you can swap with
 ```
 
 While the backend is running, you can see the full list of API routes at [localhost:8000/docs](http://localhost:8000/docs).
@@ -110,7 +114,7 @@ While the backend is running, you can see the full list of API routes at [localh
 
 - [ ] Move the `localhost` addresses into settings, then put the game on the internet so friends can join from other computers
 - [ ] Support 3, 4, 5 players in a game
-- [ ] Make the computer player smarter, with easy, medium, and hard levels
+- [ ] Add a hard level for the computer player, which also thinks about your moves
 - [ ] Add a button to copy the room link
 - [ ] Show the last move on the board, so you can see what your opponent did
 - [ ] Save games in a database, so a restart does not delete them

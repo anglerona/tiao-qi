@@ -43,6 +43,8 @@ export default function BottomBar({
 
   const canConfirm = state.status === "playing" && path.length > 0;
   const canUndo = path.length > 0;
+  // Only a swap can end on a hole that already has a piece.
+  const isSwap = path.length > 0 && state.pieces[path[path.length - 1]] !== null;
 
   const exitToModes = async () => {
     await onExit?.();
@@ -60,7 +62,7 @@ export default function BottomBar({
           disabled={!canConfirm}
           className="cursor-pointer rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black transition hover:bg-gray-300 disabled:opacity-30"
         >
-          Confirm
+          {isSwap ? "Confirm Swap" : "Confirm"}
         </button>
 
         <button

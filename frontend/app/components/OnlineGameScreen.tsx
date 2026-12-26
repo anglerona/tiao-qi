@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import BottomBar, { type GameState } from "./BottomBar";
 import TopOverlay from "./TopOverlay";
+import { swapHoles } from "./swapHoles";
 
 type BoardNode = { id: number; q: number; r: number; x: number; y: number };
 type BoardData = {
@@ -218,8 +219,9 @@ export default function OnlineGameScreen({ code }: { code: string }) {
       }
 
       if (selected !== null) {
+        const swaps = swapHoles(board, state.pieces, state.turn);
         const steps = (board.neighbors[selected] || []).filter(
-          (nb) => state.pieces[nb] === null,
+          (nb) => state.pieces[nb] === null || swaps.includes(nb),
         );
         const jumps = await fetchJumpLandings(selected, state.version);
 
@@ -455,6 +457,7 @@ export default function OnlineGameScreen({ code }: { code: string }) {
               const isHi = highlighted.has(n.id);
 
               const selColor = occ ? seatColor(occ) : activeColor;
+              const canSwap = isHi && occ !== null;
 
               return (
                 <g
@@ -466,8 +469,8 @@ export default function OnlineGameScreen({ code }: { code: string }) {
                     cx={n.x}
                     cy={n.y}
                     r={10}
-                    stroke={isSel ? selColor : "#8a8a8a"}
-                    strokeWidth={isSel ? 2.5 : 1}
+                    stroke={isSel ? selColor : canSwap ? "#ffffff" : "#8a8a8a"}
+                    strokeWidth={isSel || canSwap ? 2.5 : 1}
                     fill={isHi ? "#707070" : "#15151d"}
                     style={
                       isSel

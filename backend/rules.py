@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import AbstractSet, Dict, List, Optional, Set, Tuple
 
 from board import DIRS, GOAL_A_ID, GOAL_B_ID, NEIGHBORS_ID, POS_OF, ID_OF, add
 
@@ -28,11 +28,32 @@ def occupant(pieces: Dict[NodeId, Optional[Seat]], node: NodeId) -> Optional[Sea
     return pieces.get(node)
 
 
-def legal_step_landings(pieces: Dict[NodeId, Optional[Seat]], start: NodeId) -> List[NodeId]:
-    return [nb for nb in NEIGHBORS_ID[start] if is_empty(pieces, nb)]
+def swap_holes(pieces: Dict[NodeId, Optional[Seat]], seat: Seat) -> Set[NodeId]:
+    """
+    Holes where this player may trade places with an opponent's piece.
+
+    This is only allowed when the player's goal has no empty holes. It stops an
+    opponent from blocking a win by leaving a piece at home.
+    """
+    goal = GOAL_A_ID if seat == "A" else GOAL_B_ID
+    if any(pieces[n] is None for n in goal):
+        return set()
+    return {n for n in goal if pieces[n] == other_seat(seat)}
 
 
-def legal_jump_landings(pieces: Dict[NodeId, Optional[Seat]], start: NodeId) -> List[Tuple[NodeId, NodeId]]:
+def legal_step_landings(
+    pieces: Dict[NodeId, Optional[Seat]],
+    start: NodeId,
+    swaps: AbstractSet[NodeId] = frozenset(),
+) -> List[NodeId]:
+    return [nb for nb in NEIGHBORS_ID[start] if is_empty(pieces, nb) or nb in swaps]
+
+
+def legal_jump_landings(
+    pieces: Dict[NodeId, Optional[Seat]],
+    start: NodeId,
+    swaps: AbstractSet[NodeId] = frozenset(),
+) -> List[Tuple[NodeId, NodeId]]:
     out: List[Tuple[NodeId, NodeId]] = []
     q, r = POS_OF[start]
 
@@ -51,7 +72,7 @@ def legal_jump_landings(pieces: Dict[NodeId, Optional[Seat]], start: NodeId) -> 
             landing_id = ID_OF.get(landing_ax)
             if landing_id is None:
                 break
-            if pieces[landing_id] is not None:
+            if pieces[landing_id] is not None and landing_id not in swaps:
                 break
 
             clear = True
@@ -70,26 +91,6 @@ def legal_jump_landings(pieces: Dict[NodeId, Optional[Seat]], start: NodeId) -> 
     return out
 
 
-def legal_jump_sequences(pieces: Dict[NodeId, Optional[Seat]], start: NodeId) -> List[List[NodeId]]:
-    sequences: List[List[NodeId]] = []
-
-    def dfs(current: NodeId, visited: Set[NodeId], path: List[NodeId]):
-        for _over, landing in legal_jump_landings(pieces, current):
-            if landing in visited:
-                continue
-            visited.add(landing)
-            path.append(landing)
-
-            sequences.append(path.copy())
-            dfs(landing, visited, path)
-
-            path.pop()
-            visited.remove(landing)
-
-    dfs(start, set(), [])
-    return sequences
-
-
 def validate_move(state: dict, move: Move) -> Optional[str]:
     if state["status"] != "playing":
         return "Game is not in playing state."
@@ -102,17 +103,21 @@ def validate_move(state: dict, move: Move) -> Optional[str]:
     if not move.path:
         return "Path cannot be empty."
     
+    swaps = swap_holes(pieces, move.seat)
+    if any(landing in swaps for landing in move.path[:-1]):
+        return "A swap ends your move."
+
     if len(move.path) > 1 and move.path[0] in NEIGHBORS_ID[move.start]:
         return "You cannot combine a step and a jump in the same turn."
 
     if len(move.path) == 1 and move.path[0] in NEIGHBORS_ID[move.start]:
-        if not is_empty(pieces, move.path[0]):
+        if not is_empty(pieces, move.path[0]) and move.path[0] not in swaps:
             return "Destination is not empty."
         return None
 
     current = move.start
     for landing in move.path:
-        legal = {land for (_over, land) in legal_jump_landings(pieces, current)}
+        legal = {land for (_over, land) in legal_jump_landings(pieces, current, swaps)}
         if landing not in legal:
             return "Illegal jump sequence."
         current = landing
@@ -128,8 +133,10 @@ def is_win(state: dict, seat: Seat) -> bool:
 
 def apply_move(state: dict, move: Move) -> dict:
     pieces = dict(state["pieces"])
-    pieces[move.start] = None
-    pieces[move.path[-1]] = move.seat
+    end = move.path[-1]
+    # Usually the end hole is empty. In a swap, the opponent's piece moves back
+    # to where this piece started.
+    pieces[move.start], pieces[end] = pieces[end], move.seat
 
     new_state = dict(state)
     new_state["pieces"] = pieces
@@ -139,6 +146,10 @@ def apply_move(state: dict, move: Move) -> dict:
     if is_win(new_state, move.seat):
         new_state["status"] = "finished"
         new_state["winner"] = move.seat
+    elif is_win(new_state, other_seat(move.seat)):
+        # A swap can push the opponent's last piece into their goal.
+        new_state["status"] = "finished"
+        new_state["winner"] = other_seat(move.seat)
     else:
         new_state["turn"] = other_seat(move.seat)
 

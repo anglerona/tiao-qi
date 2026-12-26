@@ -4,7 +4,7 @@ import asyncio
 import random
 import time
 import uuid
-from typing import Dict, Optional
+from typing import Dict, Literal, Optional
 
 from fastapi import (
     Cookie,
@@ -19,15 +19,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from ai import easy_move, medium_move
 from board import HOME_A_ID, HOME_B_ID, get_board_render_data
 from rules import (
     Move,
     apply_move,
     validate_move,
     legal_jump_landings,
-    legal_step_landings,
-    legal_jump_sequences,
     other_seat,
+    swap_holes,
 )
 
 app = FastAPI()
@@ -189,6 +189,15 @@ def new_game_state() -> dict:
     }
 
 
+def jump_landings_for_turn(state: dict, node_id: int) -> list[int]:
+    """Where the current player can jump to from this hole."""
+    pieces = state["pieces"]
+    swaps = swap_holes(pieces, state["turn"])
+    if node_id in swaps:  # a swap ends the move
+        return []
+    return [land for (_over, land) in legal_jump_landings(pieces, node_id, swaps)]
+
+
 @app.get("/health")
 def health():
     return {"ok": True}
@@ -255,12 +264,11 @@ def jump_landings(game_id: str, node_id: int):
     state = GAMES.get(game_id)
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
-    pieces = state["pieces"]
-    return {"jumpLandings": [land for (_over, land) in legal_jump_landings(pieces, node_id)]}
+    return {"jumpLandings": jump_landings_for_turn(state, node_id)}
 
 
 class AiMoveRequest(BaseModel):
-    difficulty: str = "easy"
+    difficulty: Literal["easy", "medium"] = "easy"
     clientVersion: Optional[int] = None
 
 
@@ -279,23 +287,12 @@ def game_ai_move(game_id: str, req: AiMoveRequest):
     seat = state["turn"]
     pieces = state["pieces"]
 
-    legal_moves: list[Move] = []
-
-    for node_id, occ in pieces.items():
-        if occ != seat:
-            continue
-
-        for dest in legal_step_landings(pieces, node_id):
-            legal_moves.append(Move(seat=seat, start=node_id, path=[dest]))
-
-        for seq in legal_jump_sequences(pieces, node_id):
-            if seq:
-                legal_moves.append(Move(seat=seat, start=node_id, path=seq))
-
-    if not legal_moves:
+    if req.difficulty == "medium":
+        move = medium_move(pieces, seat)
+    else:
+        move = easy_move(pieces, seat)
+    if not move:
         raise HTTPException(status_code=400, detail="AI has no legal moves.")
-
-    move = random.choice(legal_moves)
 
     err = validate_move(state, move)
     if err:
@@ -420,8 +417,7 @@ def room_jump_landings(code: str, node_id: int):
     if not state:
         raise HTTPException(status_code=404, detail="Game not found")
 
-    pieces = state["pieces"]
-    return {"jumpLandings": [land for (_over, land) in legal_jump_landings(pieces, node_id)]}
+    return {"jumpLandings": jump_landings_for_turn(state, node_id)}
 
 
 class OnlineMoveRequest(BaseModel):

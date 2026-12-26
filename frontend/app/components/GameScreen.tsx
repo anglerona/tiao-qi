@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import BottomBar, { type GameState } from "./BottomBar";
 import TopOverlay from "./TopOverlay";
+import { swapHoles } from "./swapHoles";
 
 type BoardNode = { id: number; q: number; r: number; x: number; y: number };
 type BoardData = {
@@ -17,6 +18,7 @@ type BoardData = {
 };
 
 type Mode = "local" | "solo" | "online";
+export type Difficulty = "easy" | "medium";
 
 const API = "http://localhost:8000";
 
@@ -26,7 +28,17 @@ const BASE_ANGLE_A_POINTS_DOWN = 90;
 // UI layout
 const BOTTOM_BAR_H = 84; // px; used to keep board from being hidden behind the bar
 
-export default function GameScreen({ mode }: { mode: Mode }) {
+type Props = {
+  mode: Mode;
+  difficulty?: Difficulty; // solo only
+  onNewGame?: () => void; // replaces the usual restart
+};
+
+export default function GameScreen({
+  mode,
+  difficulty = "easy",
+  onNewGame,
+}: Props) {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [gameId, setGameId] = useState<string | null>(null);
   const [state, setState] = useState<GameState | null>(null);
@@ -75,6 +87,10 @@ export default function GameScreen({ mode }: { mode: Mode }) {
 
   const newGame = async () => {
     if (aiThinking) return;
+    if (onNewGame) {
+      onNewGame();
+      return;
+    }
 
     const g = await fetch(`${API}/game/new`, { method: "POST" }).then((r) =>
       r.json(),
@@ -96,7 +112,7 @@ export default function GameScreen({ mode }: { mode: Mode }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          difficulty: "easy",
+          difficulty,
           clientVersion: freshState.version,
         }),
       });
@@ -197,8 +213,9 @@ export default function GameScreen({ mode }: { mode: Mode }) {
       }
 
       if (selected !== null) {
+        const swaps = swapHoles(board, state.pieces, state.turn);
         const steps = (board.neighbors[selected] || []).filter(
-          (nb) => state.pieces[nb] === null,
+          (nb) => state.pieces[nb] === null || swaps.includes(nb),
         );
         const jumps = await fetchJumpLandings(selected, state.version);
 
@@ -322,6 +339,14 @@ export default function GameScreen({ mode }: { mode: Mode }) {
         winner={state.winner}
       />
 
+      {mode === "solo" && (
+        <div className="pointer-events-none absolute right-4 top-4 z-50">
+          <div className="rounded-full border border-zinc-800 bg-[#12121a]/80 px-3 py-1 text-xs text-zinc-300 backdrop-blur-xl">
+            Level: <span className="font-semibold capitalize">{difficulty}</span>
+          </div>
+        </div>
+      )}
+
       {/* optional subtle "AI thinking" chip */}
       {mode === "solo" && aiThinking && (
         <div className="pointer-events-none absolute left-1/2 top-4 z-50 -translate-x-1/2">
@@ -357,6 +382,7 @@ export default function GameScreen({ mode }: { mode: Mode }) {
               const isHi = highlighted.has(n.id);
 
               const selColor = occ ? seatColor(occ) : activeColor;
+              const canSwap = isHi && occ !== null;
 
               return (
                 <g
@@ -370,8 +396,8 @@ export default function GameScreen({ mode }: { mode: Mode }) {
                     cx={n.x}
                     cy={n.y}
                     r={10}
-                    stroke={isSel ? selColor : "#8a8a8a"}
-                    strokeWidth={isSel ? 2.5 : 1}
+                    stroke={isSel ? selColor : canSwap ? "#ffffff" : "#8a8a8a"}
+                    strokeWidth={isSel || canSwap ? 2.5 : 1}
                     fill={isHi ? "#707070" : "#15151d"}
                     style={
                       isSel
